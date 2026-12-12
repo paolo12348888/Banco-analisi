@@ -196,11 +196,66 @@ function zipMake(files){var te=new TextEncoder(),parts=[],cd=[],off=0;
 function gemFiles(t){t=t.replace(/^```[a-z]*[ \t]*$/gm,"");var re=/^=== FILE: (.+?) ===[ \t]*$/gm,m,ix=[],out=[];
  while((m=re.exec(t)))ix.push([m[1].trim(),m.index,re.lastIndex]);
  ix.forEach(function(x,i){var end=i+1<ix.length?ix[i+1][1]:t.length;out.push({n:x[0].replace(/\.\.\//g,"").replace(/^\/+/,""),t:t.slice(x[2],end).replace(/^\n+/,"").replace(/\s+$/,"")+"\n"})});return out}
+
+var WF=`name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter create --platforms=android --project-name generated_app --org com.miaimpresa _gen
+      - run: python3 tools/prepare_android.py
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+`;
+var PYS=`import glob
+import os
+import re
+import shutil
+
+# Usa la parte Android generata da Flutter e la adatta ai plugin piu comuni.
+shutil.rmtree("android", ignore_errors=True)
+shutil.copytree("_gen/android", "android")
+shutil.rmtree("_gen")
+
+kt = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)[0]
+src = open(kt, encoding="utf-8").read().replace("FlutterActivity", "FlutterFragmentActivity")
+open(kt, "w", encoding="utf-8").write(src)
+
+mf = "android/app/src/main/AndroidManifest.xml"
+s = open(mf, encoding="utf-8").read()
+perms = ["INTERNET", "ACCESS_NETWORK_STATE", "USE_BIOMETRIC", "POST_NOTIFICATIONS", "VIBRATE"]
+add = "".join(chr(10) + '    <uses-permission android:name="android.permission.%s"/>' % p for p in perms)
+s = re.sub(r"(<manifest[^>]*>)", lambda m: m.group(1) + add, s, count=1)
+open(mf, "w", encoding="utf-8").write(s)
+
+for f in glob.glob("android/app/build.gradle*"):
+    t = open(f, encoding="utf-8").read().replace("flutter.minSdkVersion", "23")
+    open(f, "w", encoding="utf-8").write(t)
+print("Android pronto")
+`;
+var RM="# Progetto generato con Gemini\n\nBozza da verificare: puo contenere errori di compilazione.\n\n1. Carica tutti i file in un repository GitHub (ramo main).\n2. Vai su Actions, scegli Build APK e premi Run workflow.\n3. A fine lavoro scarica app-apk da Artifacts: dentro c'e' app-release.apk.\n4. Se la build fallisce, copia l'ultima parte del log e usala per correggere.\n";
+function withBuild(fs){var have={};fs.forEach(function(f){have[f.n]=1});var x=fs.slice();
+ if(!have[".github/workflows/build.yml"])x.push({n:".github/workflows/build.yml",t:WF});
+ if(!have["tools/prepare_android.py"])x.push({n:"tools/prepare_android.py",t:PYS});
+ if(!have["README.md"])x.push({n:"README.md",t:RM});return x}
 var GURL="https://generativelanguage.googleapis.com/v1beta/";
 var GSYS="Sei uno sviluppatore Flutter esperto. Ricevi il riassunto tecnico di un’app Android che appartiene allo sviluppatore che te lo ha dato. Scrivi una NUOVA app Flutter con le stesse funzioni, ma con grafica, testi, nome e struttura originali: non copiare codice, risorse o nome dell’app descritta. Regole: progetto compilabile con Flutter stabile; usa solo pacchetti reali di pub.dev; non includere la cartella android; non inventare chiavi o indirizzi di server, usa costanti segnaposto in lib/config.dart; le schermate devono funzionare con dati di esempio dove manca il server. Rispondi SOLO con i file, ognuno così: una riga '=== FILE: percorso ===' seguita dal contenuto, senza blocchi di codice markdown e senza altro testo. File minimi: pubspec.yaml, lib/main.dart e gli altri file in lib/. Commenti in italiano.";
 function gemInit(){var G=$("gem"),sv="";
  try{sv=localStorage.getItem("banco_gemini_key")||""}catch(x){}
- G.innerHTML='<h3>Genera il progetto con Gemini</h3><p class="sub">Serve una tua chiave API di Google AI Studio. Premendo Genera, il riassunto viene inviato a Google.</p><input type="password" id="gk" placeholder="Chiave API Gemini" autocomplete="off" autocapitalize="off"><label class="ck"><input type="checkbox" id="gr"> Ricorda la chiave su questo telefono</label><div class="row"><select id="gm"><option value="">Prima carica i modelli</option></select><button class="btn" id="gl">Carica modelli</button></div><textarea id="gx" style="min-height:90px" placeholder="Istruzioni extra (facoltative): nome dell’app, colori, funzioni da tenere o togliere"></textarea><div class="row" style="margin-top:10px"><button class="btn" id="gg">Genera progetto Flutter</button></div><p id="gs" class="sub"></p><div id="go"></div>';
+ G.innerHTML='<h3>Genera il progetto con Gemini</h3><p class="sub">Serve una tua chiave API di Google AI Studio. Premendo Genera, il riassunto viene inviato a Google.</p><input type="password" id="gk" placeholder="Chiave API Gemini" autocomplete="off" autocapitalize="off"><label class="ck"><input type="checkbox" id="gr"> Ricorda la chiave su questo telefono</label><div class="row"><select id="gm"><option value="">Prima carica i modelli</option></select><button class="btn" id="gl">Carica modelli</button></div><textarea id="gx" style="min-height:90px" placeholder="Istruzioni extra (facoltative): nome dell’app, colori, funzioni da tenere o togliere"></textarea><div class="row" style="margin-top:10px"><button class="btn" id="gg">Genera progetto Flutter</button></div><p id="gs" class="sub"></p><div id="gout"></div>';
  $("gk").value=sv;$("gr").checked=!!sv;
  var st=function(t){$("gs").textContent=t};
  var js=function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error&&j.error.message||("errore "+r.status));return j})};
@@ -213,16 +268,16 @@ function gemInit(){var G=$("gem"),sv="";
   if(!k||!mo){st("Inserisci la chiave e carica e scegli un modello.");return}
   try{if($("gr").checked)localStorage.setItem("banco_gemini_key",k);else localStorage.removeItem("banco_gemini_key")}catch(x){}
   var ex=$("gx").value.trim(),pr=GSYS+"\n\n"+$("sum").value+(ex?"\n\n## Istruzioni extra\n"+ex:"");
-  st("Gemini sta scrivendo… può richiedere un minuto.");$("gg").disabled=true;$("go").innerHTML="";
+  st("Gemini sta scrivendo… può richiedere un minuto.");$("gg").disabled=true;$("gout").innerHTML="";
   fetch(GURL+"models/"+encodeURIComponent(mo)+":generateContent?key="+encodeURIComponent(k),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:pr}]}],generationConfig:{temperature:0.4}})}).then(js).then(function(j){
    var c=j.candidates&&j.candidates[0],t=c&&c.content&&c.content.parts?c.content.parts.map(function(p){return p.text||""}).join(""):"";
    if(!t)throw new Error((j.promptFeedback&&j.promptFeedback.blockReason)||"risposta vuota");
    var fs=gemFiles(t),cut=c.finishReason=="MAX_TOKENS";
    st((fs.length?fs.length+" file generati.":"Formato dei file non riconosciuto: copia il testo qui sotto.")+(cut?" Attenzione: la risposta è stata troncata, riprova con meno funzioni.":""));
-   $("go").innerHTML=(fs.length?'<p class="mono">'+fs.map(function(f){return esc(f.n)}).join("<br>")+"</p>":"")+'<textarea id="gt" readonly></textarea><div class="row" style="margin-top:10px"><button class="btn" id="gc">Copia tutto</button>'+(fs.length?'<button class="btn" id="gz">Scarica ZIP</button>':"")+"</div>";
+   $("gout").innerHTML=(fs.length?'<p class="mono">'+fs.map(function(f){return esc(f.n)}).join("<br>")+"</p>":"")+'<textarea id="gt" readonly></textarea><div class="row" style="margin-top:10px"><button class="btn" id="gc">Copia tutto</button>'+(fs.length?'<button class="btn" id="gz">Scarica ZIP</button>':"")+"</div>";
    $("gt").value=t;
    $("gc").onclick=function(){var e=$("gt");try{navigator.clipboard.writeText(t).then(function(){st("Copiato.")},function(){e.select();document.execCommand("copy")})}catch(x){e.select();document.execCommand("copy")}};
-   if(fs.length)$("gz").onclick=function(){var a=document.createElement("a");a.href=URL.createObjectURL(zipMake(fs));a.download="progetto-gemini.zip";document.body.appendChild(a);a.click();a.remove()};
+   if(fs.length)$("gz").onclick=function(){var a=document.createElement("a");a.href=URL.createObjectURL(zipMake(withBuild(fs)));a.download="progetto-gemini.zip";document.body.appendChild(a);a.click();a.remove()};
   }).catch(function(e){st(/modalit/i.test(e.message)?"Questo modello non scrive testo (è per audio o immagini). Premi Carica modelli e scegline un altro.":"Errore: "+e.message)}).then(function(){$("gg").disabled=false})}}
 $("f").onchange=function(e){
  var file=e.target.files[0];if(!file)return;
