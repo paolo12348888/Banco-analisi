@@ -40,6 +40,7 @@ input[type=text],input[type=number]{flex:1;min-width:0;padding:10px;border:1px s
 .s b{color:var(--acc);font-weight:600;margin-right:8px}
 .note{color:var(--warn);margin:8px 0 0;font-size:.9rem}
 .tabs button[hidden]{display:none}textarea{width:100%;min-height:240px;margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:.8rem/1.4 ui-monospace,Menlo,Consolas,monospace}
+h3{margin:22px 0 4px;font-size:1.05rem}label.ck{display:block;margin:8px 0}select{flex:1;min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
 .hx .o{color:var(--acc)}.hx .a{color:var(--mut)}
 @media (min-width:900px){main{max-width:980px}.pick{padding:34px}}
 button:focus-visible,input:focus-visible,label:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
@@ -48,7 +49,7 @@ button:focus-visible,input:focus-visible,label:focus-visible{outline:3px solid v
 <body>
 <main>
 <h1>Banco d’analisi</h1>
-<p class="sub">Apri un file dal telefono (APK, ELF, EXE, DEX, PDF…). L’analisi resta sul dispositivo: niente viene caricato online.</p>
+<p class="sub">Apri un file dal telefono (APK, ELF, EXE, DEX, PDF…). L’analisi resta sul dispositivo. Solo se usi la funzione Gemini, il riassunto viene inviato a Google.</p>
 <label class="pick" tabindex="0">Scegli un file<small>Fino a 64 MB</small><input type="file" id="f"></label>
 <div id="app" hidden>
 <div class="tabs" role="tablist">
@@ -177,10 +178,52 @@ function apkOut(r,u,libs,nd,hasM,X){var a=r.a||{},perm=r.perm||[],comp=r.comp||[
  var h=X.img?'<img src="'+X.img+'" alt="Icona dell’app" width="72" height="72" style="border-radius:16px;float:right;margin:0 0 8px 12px">':"";
  if(r.err||!hasM)h+='<p class="note">'+esc(r.err||"AndroidManifest.xml non trovato.")+" Il riassunto qui sotto è incompleto.</p>";
  h+="<dl><dt>Pacchetto</dt><dd>"+esc(a.package||"?")+"</dd><dt>Versione</dt><dd>"+esc(a.versionName||"?")+"</dd><dt>Permessi</dt><dd>"+perm.length+"</dd><dt>Componenti</dt><dd>"+comp.length+"</dd><dt>Indirizzi web</dt><dd>"+u.length+"</dd><dt>Framework</dt><dd>"+esc(X.fw.join(", ")||"nativo Android")+"</dd><dt>Librerie note</dt><dd>"+esc(X.sg.join(", ")||"nessuna")+"</dd></dl>";
- h+='<textarea id="sum" readonly></textarea><div class="row" style="margin:10px 0 0"><button class="btn" id="cp">Copia riassunto</button></div><p id="cps" class="sub"></p>';
- $("p-apk").innerHTML=h;$("sum").value=T;
+ h+='<textarea id="sum" readonly></textarea><div class="row" style="margin:10px 0 0"><button class="btn" id="cp">Copia riassunto</button></div><p id="cps" class="sub"></p><div id="gem"></div>';
+ $("p-apk").innerHTML=h;$("sum").value=T;gemInit();
  $("cp").onclick=function(){var t=$("sum");var ok=function(){$("cps").textContent="Copiato. Incollalo in Claude o in REA sul PC."},ko=function(){t.select();try{document.execCommand("copy")?ok():$("cps").textContent="Tieni premuto sul testo e scegli Copia."}catch(x){$("cps").textContent="Tieni premuto sul testo e scegli Copia."}};
   try{navigator.clipboard.writeText(T).then(ok,ko)}catch(x){ko()}}}
+
+function zipMake(files){var te=new TextEncoder(),parts=[],cd=[],off=0;
+ var crc=function(b){var t=crc.t,c;if(!t){t=crc.t=[];for(var n=0;n<256;n++){c=n;for(var k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}}var r=0xFFFFFFFF;for(var i=0;i<b.length;i++)r=t[(r^b[i])&255]^(r>>>8);return(r^0xFFFFFFFF)>>>0};
+ files.forEach(function(f){var nm=te.encode(f.n),d=te.encode(f.t),c=crc(d),h=new DataView(new ArrayBuffer(30));
+  h.setUint32(0,0x04034B50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);h.setUint16(12,0x21,true);h.setUint32(14,c,true);h.setUint32(18,d.length,true);h.setUint32(22,d.length,true);h.setUint16(26,nm.length,true);
+  parts.push(new Uint8Array(h.buffer),nm,d);
+  var e=new DataView(new ArrayBuffer(46));e.setUint32(0,0x02014B50,true);e.setUint16(4,20,true);e.setUint16(6,20,true);e.setUint16(8,0x0800,true);e.setUint16(14,0x21,true);e.setUint32(16,c,true);e.setUint32(20,d.length,true);e.setUint32(24,d.length,true);e.setUint16(28,nm.length,true);e.setUint32(42,off,true);
+  cd.push(new Uint8Array(e.buffer),nm);off+=30+nm.length+d.length});
+ var cs=0;cd.forEach(function(x){cs+=x.length});
+ var z=new DataView(new ArrayBuffer(22));z.setUint32(0,0x06054B50,true);z.setUint16(8,files.length,true);z.setUint16(10,files.length,true);z.setUint32(12,cs,true);z.setUint32(16,off,true);
+ return new Blob(parts.concat(cd,[new Uint8Array(z.buffer)]),{type:"application/zip"})}
+function gemFiles(t){t=t.replace(/^```[a-z]*[ \t]*$/gm,"");var re=/^=== FILE: (.+?) ===[ \t]*$/gm,m,ix=[],out=[];
+ while((m=re.exec(t)))ix.push([m[1].trim(),m.index,re.lastIndex]);
+ ix.forEach(function(x,i){var end=i+1<ix.length?ix[i+1][1]:t.length;out.push({n:x[0].replace(/\.\.\//g,"").replace(/^\/+/,""),t:t.slice(x[2],end).replace(/^\n+/,"").replace(/\s+$/,"")+"\n"})});return out}
+var GURL="https://generativelanguage.googleapis.com/v1beta/";
+var GSYS="Sei uno sviluppatore Flutter esperto. Ricevi il riassunto tecnico di un’app Android che appartiene allo sviluppatore che te lo ha dato. Scrivi una NUOVA app Flutter con le stesse funzioni, ma con grafica, testi, nome e struttura originali: non copiare codice, risorse o nome dell’app descritta. Regole: progetto compilabile con Flutter stabile; usa solo pacchetti reali di pub.dev; non includere la cartella android; non inventare chiavi o indirizzi di server, usa costanti segnaposto in lib/config.dart; le schermate devono funzionare con dati di esempio dove manca il server. Rispondi SOLO con i file, ognuno così: una riga '=== FILE: percorso ===' seguita dal contenuto, senza blocchi di codice markdown e senza altro testo. File minimi: pubspec.yaml, lib/main.dart e gli altri file in lib/. Commenti in italiano.";
+function gemInit(){var G=$("gem"),sv="";
+ try{sv=localStorage.getItem("banco_gemini_key")||""}catch(x){}
+ G.innerHTML='<h3>Genera il progetto con Gemini</h3><p class="sub">Serve una tua chiave API di Google AI Studio. Premendo Genera, il riassunto viene inviato a Google.</p><input type="password" id="gk" placeholder="Chiave API Gemini" autocomplete="off" autocapitalize="off"><label class="ck"><input type="checkbox" id="gr"> Ricorda la chiave su questo telefono</label><div class="row"><select id="gm"><option value="">Prima carica i modelli</option></select><button class="btn" id="gl">Carica modelli</button></div><textarea id="gx" style="min-height:90px" placeholder="Istruzioni extra (facoltative): nome dell’app, colori, funzioni da tenere o togliere"></textarea><div class="row" style="margin-top:10px"><button class="btn" id="gg">Genera progetto Flutter</button></div><p id="gs" class="sub"></p><div id="go"></div>';
+ $("gk").value=sv;$("gr").checked=!!sv;
+ var st=function(t){$("gs").textContent=t};
+ var js=function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error&&j.error.message||("errore "+r.status));return j})};
+ $("gl").onclick=function(){var k=$("gk").value.trim();if(!k){st("Inserisci la chiave.");return}st("Carico i modelli…");
+  fetch(GURL+"models?pageSize=200&key="+encodeURIComponent(k)).then(js).then(function(j){
+   var ms=(j.models||[]).filter(function(m){return(m.supportedGenerationMethods||[]).indexOf("generateContent")>-1&&/gemini/i.test(m.name)});
+   $("gm").innerHTML=ms.map(function(m){var n=m.name.replace("models/","");return'<option value="'+esc(n)+'">'+esc(n)+"</option>"}).join("");
+   st(ms.length?ms.length+" modelli disponibili. Scegline uno.":"Nessun modello disponibile con questa chiave.")}).catch(function(e){st("Errore: "+e.message)})};
+ $("gg").onclick=function(){var k=$("gk").value.trim(),mo=$("gm").value;
+  if(!k||!mo){st("Inserisci la chiave e carica e scegli un modello.");return}
+  try{if($("gr").checked)localStorage.setItem("banco_gemini_key",k);else localStorage.removeItem("banco_gemini_key")}catch(x){}
+  var ex=$("gx").value.trim(),pr=GSYS+"\n\n"+$("sum").value+(ex?"\n\n## Istruzioni extra\n"+ex:"");
+  st("Gemini sta scrivendo… può richiedere un minuto.");$("gg").disabled=true;$("go").innerHTML="";
+  fetch(GURL+"models/"+encodeURIComponent(mo)+":generateContent?key="+encodeURIComponent(k),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:pr}]}],generationConfig:{temperature:0.4}})}).then(js).then(function(j){
+   var c=j.candidates&&j.candidates[0],t=c&&c.content&&c.content.parts?c.content.parts.map(function(p){return p.text||""}).join(""):"";
+   if(!t)throw new Error((j.promptFeedback&&j.promptFeedback.blockReason)||"risposta vuota");
+   var fs=gemFiles(t),cut=c.finishReason=="MAX_TOKENS";
+   st((fs.length?fs.length+" file generati.":"Formato dei file non riconosciuto: copia il testo qui sotto.")+(cut?" Attenzione: la risposta è stata troncata, riprova con meno funzioni.":""));
+   $("go").innerHTML=(fs.length?'<p class="mono">'+fs.map(function(f){return esc(f.n)}).join("<br>")+"</p>":"")+'<textarea id="gt" readonly></textarea><div class="row" style="margin-top:10px"><button class="btn" id="gc">Copia tutto</button>'+(fs.length?'<button class="btn" id="gz">Scarica ZIP</button>':"")+"</div>";
+   $("gt").value=t;
+   $("gc").onclick=function(){var e=$("gt");try{navigator.clipboard.writeText(t).then(function(){st("Copiato.")},function(){e.select();document.execCommand("copy")})}catch(x){e.select();document.execCommand("copy")}};
+   if(fs.length)$("gz").onclick=function(){var a=document.createElement("a");a.href=URL.createObjectURL(zipMake(fs));a.download="progetto-gemini.zip";document.body.appendChild(a);a.click();a.remove()};
+  }).catch(function(e){st("Errore: "+e.message)}).then(function(){$("gg").disabled=false})}}
 $("f").onchange=function(e){
  var file=e.target.files[0];if(!file)return;
  if(file.size>MAX){$("app").hidden=false;$("p-info").innerHTML='<p class="note">Il file supera 64 MB. Scegline uno più piccolo.</p>';return}
