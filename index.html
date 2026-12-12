@@ -206,7 +206,7 @@ function gemInit(){var G=$("gem"),sv="";
  var js=function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error&&j.error.message||("errore "+r.status));return j})};
  $("gl").onclick=function(){var k=$("gk").value.trim();if(!k){st("Inserisci la chiave.");return}st("Carico i modelli…");
   fetch(GURL+"models?pageSize=200&key="+encodeURIComponent(k)).then(js).then(function(j){
-   var ms=(j.models||[]).filter(function(m){return(m.supportedGenerationMethods||[]).indexOf("generateContent")>-1&&/gemini/i.test(m.name)});
+   var EX=/tts|image|audio|live|embed|robotics|computer|learnlm|aqa|veo|imagen/i,ms=(j.models||[]).filter(function(m){return(m.supportedGenerationMethods||[]).indexOf("generateContent")>-1&&/gemini/i.test(m.name)&&!EX.test(m.name)}).sort(function(a,b){var pa=/preview|exp/i.test(a.name),pb=/preview|exp/i.test(b.name);return pa!=pb?(pa?1:-1):(a.name<b.name?1:-1)});
    $("gm").innerHTML=ms.map(function(m){var n=m.name.replace("models/","");return'<option value="'+esc(n)+'">'+esc(n)+"</option>"}).join("");
    st(ms.length?ms.length+" modelli disponibili. Scegline uno.":"Nessun modello disponibile con questa chiave.")}).catch(function(e){st("Errore: "+e.message)})};
  $("gg").onclick=function(){var k=$("gk").value.trim(),mo=$("gm").value;
@@ -223,7 +223,7 @@ function gemInit(){var G=$("gem"),sv="";
    $("gt").value=t;
    $("gc").onclick=function(){var e=$("gt");try{navigator.clipboard.writeText(t).then(function(){st("Copiato.")},function(){e.select();document.execCommand("copy")})}catch(x){e.select();document.execCommand("copy")}};
    if(fs.length)$("gz").onclick=function(){var a=document.createElement("a");a.href=URL.createObjectURL(zipMake(fs));a.download="progetto-gemini.zip";document.body.appendChild(a);a.click();a.remove()};
-  }).catch(function(e){st("Errore: "+e.message)}).then(function(){$("gg").disabled=false})}}
+  }).catch(function(e){st(/modalit/i.test(e.message)?"Questo modello non scrive testo (è per audio o immagini). Premi Carica modelli e scegline un altro.":"Errore: "+e.message)}).then(function(){$("gg").disabled=false})}}
 $("f").onchange=function(e){
  var file=e.target.files[0];if(!file)return;
  if(file.size>MAX){$("app").hidden=false;$("p-info").innerHTML='<p class="note">Il file supera 64 MB. Scegline uno più piccolo.</p>';return}
