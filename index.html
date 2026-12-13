@@ -50,7 +50,7 @@ button:focus-visible,input:focus-visible,label:focus-visible{outline:3px solid v
 <main>
 <h1>Banco d’analisi</h1>
 <p class="sub">Apri un file dal telefono (APK, ELF, EXE, DEX, PDF…). L’analisi resta sul dispositivo. Solo se usi la funzione Gemini, il riassunto viene inviato a Google.</p>
-<label class="pick" tabindex="0">Scegli un file<small>Fino a 64 MB</small><input type="file" id="f"></label>
+<label class="pick" tabindex="0">Scegli un file<small>Fino a 64 MB. APK, XAPK e AAB anche più grandi</small><input type="file" id="f"></label>
 <div id="app" hidden>
 <div class="tabs" role="tablist">
 <button role="tab" aria-selected="true" data-t="info">Info</button>
@@ -70,11 +70,11 @@ button:focus-visible,input:focus-visible,label:focus-visible{outline:3px solid v
 </section>
 <section class="pane" id="p-apk" hidden></section>
 </div>
-<p class="sub" style="text-align:center;margin-top:28px">Versione 5</p>
+<p class="sub" style="text-align:center;margin-top:28px">Versione 7</p>
 </main>
 <script>
 (function(){
-var MAX=64*1024*1024,B=null,name="",strs=[],off=0,PG=(window.innerWidth>=900?512:256);
+var MAX=64*1024*1024,B=null,name="",strs=[],off=0,BIG=false,SRC=null,BASE=0,SIZE=0,TS=0,PG=(window.innerWidth>=900?512:256);
 var $=function(i){return document.getElementById(i)};
 var h2=function(n,w){var s=n.toString(16).toUpperCase();while(s.length<(w||2))s="0"+s;return s};
 function esc(t){return t.replace(/[&<>]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[c]})}
@@ -87,17 +87,19 @@ var MACH={3:"x86",62:"x86-64",40:"ARM",183:"AArch64",243:"RISC-V",8:"MIPS"};
 var PEM={332:"x86",34404:"x86-64",448:"ARM",43620:"ARM64"};
 function detect(){
  var r={fmt:"Sconosciuto",ex:[]};
- if(B[0]==0x7F&&B[1]==0x45&&B[2]==0x4C&&B[3]==0x46){
+ if(!BIG&&B[0]==0x7F&&B[1]==0x45&&B[2]==0x4C&&B[3]==0x46){
   r.fmt="ELF (Linux/Android nativo)";
   r.ex.push(["Bit",B[4]==2?"64":"32"],["Endian",B[5]==2?"big":"little"],["Tipo",{1:"rilocabile",2:"eseguibile",3:"libreria condivisa (.so)"}[u16(16)]||String(u16(16))],["Architettura",MACH[u16(18)]||"codice "+u16(18)]);
- }else if(B[0]==0x4D&&B[1]==0x5A){
+ }else if(!BIG&&B[0]==0x4D&&B[1]==0x5A){
   r.fmt="PE (Windows)";var p=u32(60);
   if(p+6<B.length&&B[p]==0x50&&B[p+1]==0x45)r.ex.push(["Architettura",PEM[u16(p+4)]||"codice "+u16(p+4)],["Sezioni",String(u16(p+6))],["DLL",(u16(p+22)&0x2000)?"sì":"no"]);
- }else if(B[0]==0x50&&B[1]==0x4B){
+ }else if(BIG||(B[0]==0x50&&B[1]==0x4B)){
   r.fmt="ZIP";var z=zip();if(z){r.zip=z;
    var apk=z.some(function(n){return n=="AndroidManifest.xml"});
    if(apk)r.fmt="APK Android (archivio ZIP)";
+   else if(z.some(function(n){return n=="base/manifest/AndroidManifest.xml"||n=="BundleConfig.pb"}))r.fmt="Android App Bundle (AAB)";
    else if(z.some(function(n){return n.indexOf("META-INF/MANIFEST.MF")==0}))r.fmt="JAR / archivio Java";
+   else if(z.some(function(n){return/\.apk$/i.test(n)})){r.fmt="Pacchetto con più APK (XAPK/APKS)";r.bundle=z.filter(function(n){return/\.apk$/i.test(n)}).sort(function(a,b){var k=function(x){return/^(split_)?config\./.test(x)?1:0};return k(a)-k(b)})}
    r.ex.push(["File contenuti",String(z.length)]);
    var d=z.filter(function(n){return/^classes\d*\.dex$/.test(n)}).length;if(d)r.ex.push(["File DEX",String(d)]);
    var so=z.filter(function(n){return/\.so$/.test(n)}).length;if(so)r.ex.push(["Librerie native",String(so)]);}
@@ -112,13 +114,14 @@ function zip(){
  var i=B.length-22,min=Math.max(0,B.length-70000);
  for(;i>=min;i--)if(B[i]==0x50&&B[i+1]==0x4B&&B[i+2]==5&&B[i+3]==6)break;
  if(i<min)return null;
- var n=u16(i+10),o=u32(i+16),out=[],td=new TextDecoder();
+ var n=u16(i+10),o=u32(i+16)-TS,out=[],td=new TextDecoder();
  for(var k=0;k<n&&o+46<=B.length;k++){
   if(u32(o)!=0x02014B50)break;
   var nl=u16(o+28),xl=u16(o+30),cl=u16(o+32);
   out.push(td.decode(B.subarray(o+46,o+46+nl)));o+=46+nl+xl+cl}
  return out}
 function extract(){
+ if(BIG){strs=[];$("sc").textContent="File grande: le stringhe non sono disponibili. Usa la scheda APK.";$("sl").innerHTML="";return}
  var min=+$("ml").value||6,out=[],st=-1,L=B.length;
  for(var i=0;i<=L;i++){
   var c=i<L?B[i]:0,ok=c>=32&&c<127;
@@ -129,24 +132,24 @@ function showStr(){
  var q=$("q").value.toLowerCase(),m=q?strs.filter(function(s){return s[1].toLowerCase().indexOf(q)>-1}):strs;
  $("sc").textContent=m.length+" stringhe"+(m.length>400?" (mostro le prime 400)":"");
  $("sl").innerHTML=m.slice(0,400).map(function(s){return'<div class="s mono"><b>'+h2(s[0],6)+"</b>"+esc(s[1])+"</div>"}).join("")}
-function hex(){
- var o="";
- for(var r=off;r<Math.min(off+PG,B.length);r+=16){
-  var h="",a="";
-  for(var c=0;c<16;c++){var b=B[r+c];if(r+c<B.length){h+=h2(b)+" ";a+=(b>=32&&b<127)?String.fromCharCode(b):"."}else h+="   "}
-  o+='<span class="o">'+h2(r,8)+"</span>  "+h+' <span class="a">'+esc(a)+"</span>\n"}
- $("hx").innerHTML=o;$("pv").disabled=off<=0;$("nx").disabled=off+PG>=B.length}
+function hexDraw(A,s0,total){var o="";for(var r=0;r<A.length;r+=16){var h="",a="";for(var c=0;c<16;c++){if(r+c<A.length){var b=A[r+c];h+=h2(b)+" ";a+=(b>=32&&b<127)?String.fromCharCode(b):"."}else h+="   "}o+='<span class="o">'+h2(s0+r,8)+"</span>  "+h+' <span class="a">'+esc(a)+"</span>\n"}
+ $("hx").innerHTML=o;$("pv").disabled=s0<=0;$("nx").disabled=s0+PG>=total}
+function hex(){var n=Math.min(PG,SIZE-off),o0=off;if(BIG)rr(o0,n).then(function(A){hexDraw(A,o0,SIZE)});else hexDraw(B.subarray(off,off+n),off,SIZE)}
 function info(r,hash){
- var rows=[["Nome",name],["Dimensione",size(B.length)+" ("+B.length+" byte)"],["Formato",r.fmt]].concat(r.ex);
+ var rows=[["Nome",name],["Dimensione",size(SIZE)+" ("+SIZE+" byte)"],["Formato",r.fmt]].concat(r.ex);
  rows.push(["SHA-256",hash]);
  var h="<dl>"+rows.map(function(x){return"<dt>"+x[0]+"</dt><dd class='"+(x[0]=="SHA-256"?"mono":"")+"'>"+esc(x[1])+"</dd>"}).join("")+"</dl>";
+ if(r.bundle){h+='<p class="sub" style="margin-top:14px">Questo file contiene più APK. Apri quello principale (il primo) per vedere la scheda APK:</p><div class="row">'+r.bundle.slice(0,6).map(function(n){return'<button class="btn" data-apk="'+esc(n).replace(/"/g,"&quot;")+'">'+esc(n)+"</button>"}).join("")+"</div>"}
  if(r.zip){h+='<div class="row" style="margin-top:14px"><input type="text" id="zq" placeholder="Cerca nei file dell’archivio" autocapitalize="off"></div><div id="zl"></div>'}
  $("p-info").innerHTML=h;
  if(r.zip){var z=r.zip,f=function(){var q=$("zq").value.toLowerCase(),m=z.filter(function(n){return n.toLowerCase().indexOf(q)>-1});
   $("zl").innerHTML=m.slice(0,300).map(function(n){return'<div class="s mono">'+esc(n)+"</div>"}).join("")+(m.length>300?'<p class="note">Altri '+(m.length-300)+' file: affina la ricerca.</p>':"")};
   $("zq").oninput=f;f()}}
-function zipE(){var i=B.length-22,min=Math.max(0,B.length-70000);for(;i>=min;i--)if(B[i]==0x50&&B[i+1]==0x4B&&B[i+2]==5&&B[i+3]==6)break;if(i<min)return[];var n=u16(i+10),o=u32(i+16),out=[],td=new TextDecoder();for(var k=0;k<n&&o+46<=B.length;k++){if(u32(o)!=0x02014B50)break;var nl=u16(o+28),xl=u16(o+30),cl=u16(o+32);out.push({n:td.decode(B.subarray(o+46,o+46+nl)),m:u16(o+10),cs:u32(o+20),lo:u32(o+42)});o+=46+nl+xl+cl}return out}
-function rd(e){var lo=e.lo,s=lo+30+u16(lo+26)+u16(lo+28),d=B.subarray(s,s+e.cs);if(e.m==0)return Promise.resolve(d);if(e.m!=8)return Promise.reject(new Error("compressione non supportata"));return new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer().then(function(a){return new Uint8Array(a)})}
+function zipE(){var i=B.length-22,min=Math.max(0,B.length-70000);for(;i>=min;i--)if(B[i]==0x50&&B[i+1]==0x4B&&B[i+2]==5&&B[i+3]==6)break;if(i<min)return[];var n=u16(i+10),o=u32(i+16)-TS,out=[],td=new TextDecoder();for(var k=0;k<n&&o+46<=B.length;k++){if(u32(o)!=0x02014B50)break;var nl=u16(o+28),xl=u16(o+30),cl=u16(o+32);out.push({n:td.decode(B.subarray(o+46,o+46+nl)),m:u16(o+10),cs:u32(o+20),lo:u32(o+42)});o+=46+nl+xl+cl}return out}
+function rr(off,len){return SRC.slice(BASE+off,BASE+off+len).arrayBuffer().then(function(a){return new Uint8Array(a)})}
+function rd(e){var dec=function(d){if(e.m==0)return Promise.resolve(d);if(e.m!=8)return Promise.reject(new Error("compressione non supportata"));return new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer().then(function(a){return new Uint8Array(a)})};
+ if(BIG)return rr(e.lo,30).then(function(h){var v=new DataView(h.buffer,h.byteOffset,h.byteLength);return rr(e.lo+30+v.getUint16(26,true)+v.getUint16(28,true),e.cs)}).then(dec);
+ var lo=e.lo,st=lo+30+u16(lo+26)+u16(lo+28);return dec(B.subarray(st,st+e.cs))}
 function axml(d){var v=new DataView(d.buffer,d.byteOffset,d.byteLength),S=[],o={perm:[],comp:[],a:{}},p=8;
 while(p+8<=d.length){var t=v.getUint16(p,true),sz=v.getUint32(p+4,true);if(sz<8)break;
  if(t==1){var sc=v.getUint32(p+8,true),fl=v.getUint32(p+16,true),ss=v.getUint32(p+20,true);
@@ -162,18 +165,34 @@ while(p+8<=d.length){var t=v.getUint16(p,true),sz=v.getUint32(p+4,true);if(sz<8)
   else if(/^(activity|service|receiver|provider)$/.test(nm)&&at.name)o.comp.push([nm,at.name])}
  p+=sz}
 return o}
+function pbr(b){var o=[],i=0;var vi=function(){var r=0,m=1,x;do{x=b[i++];r+=(x&127)*m;m*=128}while(x&128);return r};
+ while(i<b.length){var k=vi(),f=Math.floor(k/8),w=k&7,val;
+  if(w==0)val=vi();else if(w==2){var l=vi();val=b.subarray(i,i+l);i+=l}else if(w==1){i+=8;continue}else if(w==5){i+=4;continue}else break;
+  o.push([f,w,val])}
+ return o}
+function pbm(d){var o={perm:[],comp:[],a:{}},td=new TextDecoder(),S=function(x){return td.decode(x)};
+ var el=function(node){var e=pbr(node).filter(function(x){return x[0]==1})[0];if(!e)return;
+  var nm="",at={},kids=[];
+  pbr(e[2]).forEach(function(x){if(x[0]==3)nm=S(x[2]);else if(x[0]==4){var an="",av="";pbr(x[2]).forEach(function(y){if(y[0]==2)an=S(y[2]);else if(y[0]==3)av=S(y[2])});at[an]=av}else if(x[0]==5)kids.push(x[2])});
+  if(nm=="manifest"){o.a.package=at["package"];o.a.versionName=at.versionName;o.a.versionCode=at.versionCode}
+  else if(nm=="uses-sdk"){o.a.minSdkVersion=at.minSdkVersion;o.a.targetSdkVersion=at.targetSdkVersion}
+  else if(/^uses-permission/.test(nm)){if(at.name)o.perm.push(at.name)}
+  else if(/^(activity|service|receiver|provider)$/.test(nm)&&at.name)o.comp.push([nm,at.name]);
+  kids.forEach(el)};
+ el(d);return o}
 function apkScan(){var E=zipE(),pane=$("p-apk");$("tapk").hidden=false;pane.innerHTML="<p>Analisi in corso…</p>";
- var me=E.filter(function(e){return e.n=="AndroidManifest.xml"})[0],dx=E.filter(function(e){return/^classes\d*\.dex$/.test(e.n)}),libs=E.filter(function(e){return/^lib\/.+\.so$/.test(e.n)}).map(function(e){return e.n}),res={perm:[],comp:[],a:{}},urls={},sg={},SIG=[["okhttp3/","OkHttp"],["retrofit2/","Retrofit"],["com/google/firebase/","Firebase"],["com/facebook/","Facebook SDK"],["com/bumptech/glide/","Glide"],["com/squareup/picasso/","Picasso"],["io/sentry/","Sentry"],["com/appsflyer/","AppsFlyer"],["com/google/android/gms/ads/","Google Ads"],["androidx/room/","Room (database)"],["com/google/android/exoplayer2/","ExoPlayer"],["androidx/media3/","Media3"],["org/webrtc/","WebRTC"],["com/stripe/","Stripe"],["kotlinx/coroutines/","Coroutines Kotlin"],["dagger/","Dagger/Hilt"],["com/google/gson/","Gson"],["com/squareup/moshi/","Moshi"]];
- var ch=me?rd(me).then(function(d){res=axml(d)}).catch(function(x){res.err="Manifest non leggibile: "+x.message}):Promise.resolve();
- dx.forEach(function(e){ch=ch.then(function(){return rd(e)}).then(function(d){var s=new TextDecoder("latin1").decode(d);SIG.forEach(function(x){if(s.indexOf(x[0])>-1)sg[x[1]]=1});var m=s.match(/https?:\/\/[\x21-\x7e]{4,200}/g)||[];m.forEach(function(u){urls[u]=1})}).catch(function(){})});
+ var me=E.filter(function(e){return e.n=="AndroidManifest.xml"||e.n=="base/manifest/AndroidManifest.xml"})[0],dx=E.filter(function(e){return/(^|\/)classes\d*\.dex$/.test(e.n)}),libs=E.filter(function(e){return/(^|\/)lib\/[^\/]+\/[^\/]+\.so$/.test(e.n)}).map(function(e){return e.n}),res={perm:[],comp:[],a:{}},urls={},sg={},SIG=[["okhttp3/","OkHttp"],["retrofit2/","Retrofit"],["com/google/firebase/","Firebase"],["com/facebook/","Facebook SDK"],["com/bumptech/glide/","Glide"],["com/squareup/picasso/","Picasso"],["io/sentry/","Sentry"],["com/appsflyer/","AppsFlyer"],["com/google/android/gms/ads/","Google Ads"],["androidx/room/","Room (database)"],["com/google/android/exoplayer2/","ExoPlayer"],["androidx/media3/","Media3"],["org/webrtc/","WebRTC"],["com/stripe/","Stripe"],["kotlinx/coroutines/","Coroutines Kotlin"],["dagger/","Dagger/Hilt"],["com/google/gson/","Gson"],["com/squareup/moshi/","Moshi"]];
+ var ch=me?rd(me).then(function(d){res=(me.n=="AndroidManifest.xml"?axml(d):pbm(d))}).catch(function(x){res.err="Manifest non leggibile: "+x.message}):Promise.resolve();
+ var extra=E.filter(function(x){return(/(^|\/)(lib\/[^\/]+\/libapp\.so|index\.android\.bundle|global-metadata\.dat)$/.test(x.n)||/(^|\/)assets\/www\/.+\.(js|html|json)$/.test(x.n))&&x.cs<100*1048576}).slice(0,25);
+ dx.concat(extra).forEach(function(e){ch=ch.then(function(){return rd(e)}).then(function(d){var s=new TextDecoder("latin1").decode(d);SIG.forEach(function(x){if(s.indexOf(x[0])>-1)sg[x[1]]=1});var m=s.match(/https?:\/\/[\x21-\x7e]{4,200}/g)||[];m.forEach(function(u){urls[u]=1})}).catch(function(){})});
  ch.then(function(){var N=E.map(function(e){return e.n}),fw=[],t=function(re){return N.some(function(n){return re.test(n)})},c=function(re){return N.filter(function(n){return re.test(n)}).length};
-  if(t(/libflutter\.so$|flutter_assets/))fw.push("Flutter");if(t(/libunity\.so|libil2cpp\.so/))fw.push("Unity");if(t(/libreactnativejni|index\.android\.bundle/))fw.push("React Native");if(t(/^assets\/www\//))fw.push("Cordova/Capacitor (web)");if(t(/libmonodroid|assemblies\/.+\.dll$/))fw.push("Xamarin/.NET");if(t(/^kotlin\//))fw.push("Kotlin");
-  var rs={layout:c(/^res\/layout/),drawable:c(/^res\/drawable/),mipmap:c(/^res\/mipmap/),raw:c(/^res\/raw\//),asset:c(/^assets\//)},as=N.filter(function(n){return/^assets\/|^res\/raw\//.test(n)}).slice(0,40);
-  var ic=E.filter(function(e){return/^res\/.*(ic_launcher|icon).*\.png$/i.test(e.n)&&(e.m==0||e.m==8)}).sort(function(a,b){return b.cs-a.cs})[0];
+  if(t(/libflutter\.so$|flutter_assets/))fw.push("Flutter");if(t(/libunity\.so|libil2cpp\.so/))fw.push("Unity");if(t(/libreactnativejni|index\.android\.bundle/))fw.push("React Native");if(t(/(^|\/)assets\/www\//))fw.push("Cordova/Capacitor (web)");if(t(/libmonodroid|assemblies\/.+\.dll$/))fw.push("Xamarin/.NET");if(t(/(^|\/)kotlin\//))fw.push("Kotlin");
+  var rs={layout:c(/(^|\/)res\/layout/),drawable:c(/(^|\/)res\/drawable/),mipmap:c(/(^|\/)res\/mipmap/),raw:c(/(^|\/)res\/raw\//),asset:c(/(^|\/)assets\//)},as=N.filter(function(n){return/(^|\/)(assets|res\/raw)\//.test(n)}).slice(0,40);
+  var ic=E.filter(function(e){return/(^|\/)res\/.*(ic_launcher|icon).*\.png$/i.test(e.n)&&(e.m==0||e.m==8)}).sort(function(a,b){return b.cs-a.cs})[0];
   var pic=ic?rd(ic).then(function(d){var s="";for(var i=0;i<d.length;i+=8192)s+=String.fromCharCode.apply(null,d.subarray(i,i+8192));return"data:image/png;base64,"+btoa(s)}).catch(function(){return""}):Promise.resolve("");
   pic.then(function(img){apkOut(res,Object.keys(urls).slice(0,150),libs,dx.length,!!me,{fw:fw,sg:Object.keys(sg),rs:rs,as:as,img:img})})})}
 function apkOut(r,u,libs,nd,hasM,X){var a=r.a||{},perm=r.perm||[],comp=r.comp||[],abis={};
- libs.forEach(function(n){abis[n.split("/")[1]]=1});
+ libs.forEach(function(n){abis[(n.match(/lib\/([^\/]+)\//)||[])[1]]=1});
  var T=["# Analisi APK: "+name,"Pacchetto: "+(a.package||"?"),"Versione: "+(a.versionName||"?")+" (codice "+(a.versionCode||"?")+")","SDK minimo / target: "+(a.minSdkVersion||"?")+" / "+(a.targetSdkVersion||"?"),"File DEX: "+nd,"","## Permessi ("+perm.length+")"].concat(perm.map(function(x){return"- "+x}),["","## Componenti ("+comp.length+")"],comp.slice(0,80).map(function(c){return"- "+c[0]+": "+c[1]}),["","## Librerie native: "+(Object.keys(abis).join(", ")||"nessuna")],libs.slice(0,40).map(function(x){return"- "+x}),["","## Indirizzi web nel codice ("+u.length+")"],u.slice(0,100).map(function(x){return"- "+x}),["","## Richiesta","Capisci come funziona questa app e scrivi un’implementazione originale del comportamento. Non copiare codice, grafica, testi o nome dell’app originale. Uso consentito solo su app tue, open source o con autorizzazione del titolare."]).join("\n");
  T=T.replace("## Richiesta","## Framework e librerie\n- Framework: "+(X.fw.join(", ")||"nativo Android (Java/Kotlin)")+"\n- Librerie riconosciute: "+(X.sg.join(", ")||"nessuna")+"\n\n## Risorse\n- layout "+X.rs.layout+", drawable "+X.rs.drawable+", mipmap "+X.rs.mipmap+", raw "+X.rs.raw+", asset "+X.rs.asset+"\n"+X.as.map(function(x){return"- "+x}).join("\n")+"\n\n## Richiesta");
  var h=X.img?'<img src="'+X.img+'" alt="Icona dell’app" width="72" height="72" style="border-radius:16px;float:right;margin:0 0 8px 12px">':"";
@@ -280,29 +299,43 @@ function gemInit(){var G=$("gem"),sv="";
    $("gc").onclick=function(){var e=$("gt");try{navigator.clipboard.writeText(t).then(function(){st("Copiato.")},function(){e.select();document.execCommand("copy")})}catch(x){e.select();document.execCommand("copy")}};
    if(fs.length)$("gz").onclick=function(){var a=document.createElement("a");a.href=URL.createObjectURL(zipMake(withBuild(fs)));a.download="progetto-gemini.zip";document.body.appendChild(a);a.click();a.remove()};
   }).catch(function(e){st(/modalit/i.test(e.message)?"Questo modello non scrive testo (è per audio o immagini). Premi Carica modelli e scegline un altro.":"Errore: "+e.message)}).then(function(){$("gg").disabled=false})}}
-$("f").onchange=function(e){
- var file=e.target.files[0];if(!file)return;
- if(file.size>MAX){$("app").hidden=false;$("p-info").innerHTML='<p class="note">Il file supera 64 MB. Scegline uno più piccolo.</p>';return}
- name=file.name;
- var fr=new FileReader();
- fr.onerror=function(){$("app").hidden=false;$("p-info").innerHTML='<p class="note">Non riesco a leggere il file. Riprova a selezionarlo.</p>'};
- fr.onload=function(){
-  B=new Uint8Array(fr.result);off=0;$("app").hidden=false;
+function isApk(r){return r.zip&&(r.fmt.indexOf("APK")==0||/AAB/.test(r.fmt))}
+function openBytes(u8,nm){
+  BIG=false;TS=0;SIZE=u8.length;name=nm;B=u8;off=0;$("app").hidden=false;
   var r=detect();info(r,"calcolo…");extract();hex();
   document.querySelector('[data-t="info"]').click();$("tapk").hidden=true;
-  if(r.zip&&r.fmt.indexOf("APK")==0)apkScan();
+  if(isApk(r))apkScan();
   try{crypto.subtle.digest("SHA-256",B).then(function(d){info(r,Array.prototype.map.call(new Uint8Array(d),function(x){return h2(x)}).join(""))})}
-  catch(x){info(r,"non disponibile")}};
- fr.readAsArrayBuffer(file)};
+  catch(x){info(r,"non disponibile")}}
+function openBig(src,base,size,nm){SRC=src;BASE=base;SIZE=size;BIG=true;TS=Math.max(0,size-16777216);off=0;
+ rr(TS,size-TS).then(function(t){B=t;name=nm;$("app").hidden=false;var r=detect();info(r,"non calcolato (file grande)");extract();hex();
+  document.querySelector('[data-t="info"]').click();$("tapk").hidden=true;if(isApk(r))apkScan()
+ }).catch(function(){$("app").hidden=false;$("p-info").innerHTML='<p class="note">Non riesco a leggere questo file grande. Riprova.</p>'})}
+function openInner(n){var e=zipE().filter(function(x){return x.n==n})[0];if(!e)return;
+ var bad=function(m){$("p-info").insertAdjacentHTML("beforeend",'<p class="note">'+m+"</p>")};
+ if(e.cs>MAX&&e.m==0){(BIG?rr(e.lo,30):Promise.resolve(B.subarray(e.lo,e.lo+30))).then(function(h){var v=new DataView(h.buffer,h.byteOffset,h.byteLength);openBig(SRC,BASE+e.lo+30+v.getUint16(26,true)+v.getUint16(28,true),e.cs,n)}).catch(function(){bad("Non riesco ad aprire questo file.")});return}
+ if(e.cs>MAX){bad("Questo APK interno è compresso e troppo grande per essere aperto qui.");return}
+ rd(e).then(function(d){openBytes(d,n)}).catch(function(){bad("Non riesco ad aprire questo file.")})}
+$("p-info").onclick=function(e){var t=e.target,n=t&&t.getAttribute&&t.getAttribute("data-apk");if(n)openInner(n)};
+$("f").onchange=function(e){
+ var file=e.target.files[0];if(!file)return;
+ name=file.name;SRC=file;BASE=0;
+ var small=function(){var fr=new FileReader();
+  fr.onerror=function(){$("app").hidden=false;$("p-info").innerHTML='<p class="note">Non riesco a leggere il file. Riprova a selezionarlo.</p>'};
+  fr.onload=function(){openBytes(new Uint8Array(fr.result),file.name)};fr.readAsArrayBuffer(file)};
+ if(file.size<=MAX){small();return}
+ file.slice(0,2).arrayBuffer().then(function(a){var h=new Uint8Array(a);
+  if(h[0]==0x50&&h[1]==0x4B)openBig(file,0,file.size,file.name);
+  else{$("app").hidden=false;$("p-info").innerHTML='<p class="note">Oltre 64 MB si aprono solo i file ZIP (APK, XAPK, AAB, JAR…). Questo no.</p>'}})};
 document.querySelectorAll(".tabs button").forEach(function(b){b.onclick=function(){
  document.querySelectorAll(".tabs button").forEach(function(x){x.setAttribute("aria-selected",x==b)});
  ["info","str","hex","apk"].forEach(function(t){$("p-"+t).hidden=t!=b.dataset.t})}});
 $("q").oninput=function(){if(B)showStr()};
 $("ml").onchange=function(){if(B)extract()};
 $("pv").onclick=function(){off=Math.max(0,off-PG);hex()};
-$("nx").onclick=function(){off=Math.min(B.length-1,off+PG);hex()};
+$("nx").onclick=function(){off=Math.min(SIZE-1,off+PG);hex()};
 $("gob").onclick=function(){if(!B)return;var v=parseInt($("go").value.trim(),$("go").value.trim().toLowerCase().indexOf("0x")==0?16:10);
- if(!isNaN(v)){off=Math.max(0,Math.min(B.length-1,v-v%16));hex()}};
+ if(!isNaN(v)){off=Math.max(0,Math.min(SIZE-1,v-v%16));hex()}};
 })();
 </script>
 <script>if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(function(){});</script>
