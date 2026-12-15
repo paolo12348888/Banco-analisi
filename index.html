@@ -70,7 +70,7 @@ button:focus-visible,input:focus-visible,label:focus-visible{outline:3px solid v
 </section>
 <section class="pane" id="p-apk" hidden></section>
 </div>
-<p class="sub" style="text-align:center;margin-top:28px">Versione 7</p>
+<p class="sub" style="text-align:center;margin-top:28px">Versione 8</p>
 </main>
 <script>
 (function(){
@@ -228,27 +228,84 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Estrai gli ZIP del progetto
+        run: |
+          echo "ZIP trovati nel repository:"
+          find . -name "*.zip" -not -path "./.git/*" | sort
+          find . -name "*.zip" -not -path "./.git/*" | sort | while read -r f; do
+            echo "Estraggo: $f"
+            unzip -o -q "$f"
+          done
+          if [ ! -f pubspec.yaml ]; then
+            echo "ERRORE: manca pubspec.yaml. Carica nella pagina principale lo ZIP completo del progetto."
+            exit 1
+          fi
+          if [ ! -f tools/prepare_android.py ]; then
+            echo "ERRORE: manca tools/prepare_android.py. Rigenera lo ZIP con l'ultima versione di Banco d'analisi."
+            exit 1
+          fi
+
+      - name: Nome univoco del progetto
+        id: app
+        run: |
+          NAME=$(python3 - <<'PY'
+          import re
+          print(re.search(r"^name:\\s*[\\"']?([A-Za-z0-9_]+)", open("pubspec.yaml").read(), re.M).group(1))
+          PY
+          )
+          echo "Progetto: $NAME  ->  identificativo Android: com.miaimpresa.$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - run: flutter create --platforms=android --project-name generated_app --org com.miaimpresa _gen
-      - run: python3 tools/prepare_android.py
+
+      - run: flutter create --platforms=android --project-name "\${{ steps.app.outputs.name }}" --org com.miaimpresa _gen
+
+      - name: Prepara Android e correggi gli errori comuni
+        run: python3 tools/prepare_android.py
+
       - run: flutter pub get
-      - run: flutter build apk --release
+
+      - name: Compila APK (riprova se cade la rete)
+        run: |
+          set +e
+          for i in 1 2 3; do
+            flutter build apk --release 2>&1 | tee build.log
+            if [ "\${PIPESTATUS[0]}" -eq 0 ]; then exit 0; fi
+            if ! grep -qE "Premature EOF|Connection (reset|timed out)|Read timed out|Could not (resolve|download|GET)|SSLHandshake" build.log; then
+              echo "Errore di compilazione: non è un problema di rete, mi fermo."
+              exit 1
+            fi
+            echo "Errore di rete (tentativo $i di 3): riprovo tra poco..."
+            sleep 15
+          done
+          exit 1
+
+      - name: Rinomina l'APK con il nome del progetto
+        run: cp build/app/outputs/flutter-apk/app-release.apk "\${{ steps.app.outputs.name }}.apk"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: app-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: \${{ steps.app.outputs.name }}-apk
+          path: \${{ steps.app.outputs.name }}.apk
 `;
-var PYS=`import glob
-import os
+var PYS=`"""Prepara la parte Android e corregge gli errori piu comuni dei progetti Flutter generati da Gemini.
+
+Va lanciato nella cartella del progetto, dopo \`flutter create ... _gen\`.
+"""
+import glob
 import re
 import shutil
 
-# Usa la parte Android generata da Flutter e la adatta ai plugin piu comuni.
+# ---------- 1. Parte Android generata da Flutter ----------
 shutil.rmtree("android", ignore_errors=True)
 shutil.copytree("_gen/android", "android")
 shutil.rmtree("_gen")
+
+pub = open("pubspec.yaml", encoding="utf-8").read()
+label = re.search(r"^name:\\s*[\\"']?([A-Za-z0-9_]+)", pub, re.M).group(1).replace("_", " ").title()
 
 kt = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)[0]
 src = open(kt, encoding="utf-8").read().replace("FlutterActivity", "FlutterFragmentActivity")
@@ -259,20 +316,98 @@ s = open(mf, encoding="utf-8").read()
 perms = ["INTERNET", "ACCESS_NETWORK_STATE", "USE_BIOMETRIC", "POST_NOTIFICATIONS", "VIBRATE"]
 add = "".join(chr(10) + '    <uses-permission android:name="android.permission.%s"/>' % p for p in perms)
 s = re.sub(r"(<manifest[^>]*>)", lambda m: m.group(1) + add, s, count=1)
+s = re.sub(r'android:label="[^"]*"', 'android:label="%s"' % label, s, count=1)
 open(mf, "w", encoding="utf-8").write(s)
 
 for f in glob.glob("android/app/build.gradle*"):
     t = open(f, encoding="utf-8").read().replace("flutter.minSdkVersion", "23")
     open(f, "w", encoding="utf-8").write(t)
-print("Android pronto")
+
+# ---------- 2. Plugin vecchi: alza il compileSdk (evita "requires compileSdk 36") ----------
+HOOK_KTS = """// Compatibilita: alza il compileSdk dei plugin troppo vecchi
+subprojects {
+    afterEvaluate {
+        val androidExt = extensions.findByName("android")
+        if (androidExt != null) {
+            val current = (androidExt.javaClass.methods
+                .firstOrNull { it.name == "getCompileSdkVersion" && it.parameterCount == 0 }
+                ?.invoke(androidExt) as? String) ?: ""
+            val level = current.removePrefix("android-").toIntOrNull() ?: 0
+            if (level in 1..35) {
+                androidExt.javaClass.methods
+                    .firstOrNull { it.name == "compileSdkVersion" && it.parameterCount == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType }
+                    ?.invoke(androidExt, 36)
+            }
+        }
+    }
+}
+
+"""
+HOOK_GROOVY = """// Compatibilita: alza il compileSdk dei plugin troppo vecchi
+subprojects {
+    afterEvaluate { project ->
+        if (project.hasProperty('android')) {
+            def cur = project.android.compileSdkVersion?.toString() ?: ''
+            def num = cur.replace('android-', '')
+            if (num.isInteger() && num.toInteger() < 36) {
+                project.android { compileSdkVersion 36 }
+            }
+        }
+    }
+}
+
+"""
+for path, hook in (("android/build.gradle.kts", HOOK_KTS), ("android/build.gradle", HOOK_GROOVY)):
+    try:
+        g = open(path, encoding="utf-8").read()
+    except FileNotFoundError:
+        continue
+    # Il blocco va PRIMA di quello che forza la valutazione di :app
+    m = re.search(r"^subprojects\\s*\\{", g, re.M) or re.search(r"^tasks\\.register|^task clean", g, re.M)
+    g = g[: m.start()] + hook + g[m.start():] if m else g + "\\n" + hook
+    open(path, "w", encoding="utf-8").write(g)
+    print("Compatibilita plugin: compileSdk 36 per i plugin vecchi")
+
+# ---------- 3. pubspec: pacchetti noti come troppo vecchi ----------
+new = re.sub(r"(share_plus:\\s*)\\^?[0-7]\\.[0-9A-Za-z.+-]*", r"\\1^10.1.4", pub)
+if new != pub:
+    open("pubspec.yaml", "w", encoding="utf-8").write(new)
+    print("Corretto: share_plus aggiornato")
+
+# ---------- 4. Codice Dart: API cambiate o colori inesistenti ----------
+VALID = {"black": [12, 26, 38, 45, 54, 87], "white": [10, 12, 24, 30, 38, 54, 60, 70]}
+
+
+def fix_color(m):
+    vals = VALID[m.group(1)]
+    n = int(m.group(2))
+    return m.group(0) if n in vals else "Colors.%s%d" % (m.group(1), min(vals, key=lambda v: abs(v - n)))
+
+
+RULES = [
+    (r"Colors\\.(black|white)(\\d+)\\b", fix_color),
+    (r"(cardTheme:\\s*(?:const\\s+)?)CardTheme\\(", r"\\1CardThemeData("),
+    (r"(dialogTheme:\\s*(?:const\\s+)?)DialogTheme\\(", r"\\1DialogThemeData("),
+    (r"(tabBarTheme:\\s*(?:const\\s+)?)TabBarTheme\\(", r"\\1TabBarThemeData("),
+    (r"\\bMaterialState(\\w*)\\b", r"WidgetState\\1"),
+]
+for f in glob.glob("lib/**/*.dart", recursive=True):
+    t = open(f, encoding="utf-8").read()
+    t2 = t
+    for pattern, repl in RULES:
+        t2 = re.sub(pattern, repl, t2)
+    if t2 != t:
+        open(f, "w", encoding="utf-8").write(t2)
+        print("Corretto codice in", f)
+print("Android pronto: app", label)
 `;
-var RM="# Progetto generato con Gemini\n\nBozza da verificare: puo contenere errori di compilazione.\n\n1. Carica tutti i file in un repository GitHub (ramo main).\n2. Vai su Actions, scegli Build APK e premi Run workflow.\n3. A fine lavoro scarica app-apk da Artifacts: dentro c'e' app-release.apk.\n4. Se la build fallisce, copia l'ultima parte del log e usala per correggere.\n";
+var RM="# Progetto generato con Gemini\n\nBozza da verificare: puo contenere errori.\n\n1. Crea un repository GitHub (privato) e incolla in .github/workflows/build.yml il contenuto del file build.yml di questo ZIP.\n2. Carica questo ZIP nella pagina principale del repository.\n3. Actions > Build APK > Run workflow. A fine lavoro scarica NOME-apk da Artifacts.\n4. Ogni progetto ha un identificativo Android diverso (com.miaimpresa.NOME), quindi non si sovrascrivono tra loro.\n";
 function withBuild(fs){var have={};fs.forEach(function(f){have[f.n]=1});var x=fs.slice();
  if(!have[".github/workflows/build.yml"])x.push({n:".github/workflows/build.yml",t:WF});
  if(!have["tools/prepare_android.py"])x.push({n:"tools/prepare_android.py",t:PYS});
  if(!have["README.md"])x.push({n:"README.md",t:RM});return x}
 var GURL="https://generativelanguage.googleapis.com/v1beta/";
-var GSYS="Sei uno sviluppatore Flutter esperto. Ricevi il riassunto tecnico di un’app Android che appartiene allo sviluppatore che te lo ha dato. Scrivi una NUOVA app Flutter con le stesse funzioni, ma con grafica, testi, nome e struttura originali: non copiare codice, risorse o nome dell’app descritta. Regole: progetto compilabile con Flutter stabile; usa solo pacchetti reali di pub.dev; non includere la cartella android; non inventare chiavi o indirizzi di server, usa costanti segnaposto in lib/config.dart; le schermate devono funzionare con dati di esempio dove manca il server. Rispondi SOLO con i file, ognuno così: una riga '=== FILE: percorso ===' seguita dal contenuto, senza blocchi di codice markdown e senza altro testo. File minimi: pubspec.yaml, lib/main.dart e gli altri file in lib/. Commenti in italiano.";
+var GSYS="Sei uno sviluppatore Flutter esperto. Ricevi il riassunto tecnico di un’app Android che appartiene allo sviluppatore che te lo ha dato. Scrivi una NUOVA app Flutter con le stesse funzioni, ma con grafica, testi, nome e struttura originali: non copiare codice, risorse o nome dell’app descritta. Regole: progetto compilabile con Flutter stabile; usa solo pacchetti reali di pub.dev; non includere la cartella android; non inventare chiavi o indirizzi di server, usa costanti segnaposto in lib/config.dart; le schermate devono funzionare con dati di esempio dove manca il server. Rispondi SOLO con i file, ognuno così: una riga '=== FILE: percorso ===' seguita dal contenuto, senza blocchi di codice markdown e senza altro testo. File minimi: pubspec.yaml, lib/main.dart e gli altri file in lib/. Il campo name di pubspec.yaml deve essere un nome unico e descrittivo in snake_case di due o tre parole (per esempio word_explore), mai generico come app o my_app. Commenti in italiano.";
 function gemInit(){var G=$("gem"),sv="";
  try{sv=localStorage.getItem("banco_gemini_key")||""}catch(x){}
  G.innerHTML='<h3>Genera il progetto con Gemini</h3><p class="sub">Serve una tua chiave API di Google AI Studio. Premendo Genera, il riassunto viene inviato a Google.</p><input type="password" id="gk" placeholder="Chiave API Gemini" autocomplete="off" autocapitalize="off"><label class="ck"><input type="checkbox" id="gr"> Ricorda la chiave su questo telefono</label><div class="row"><select id="gm"><option value="">Prima carica i modelli</option></select><button class="btn" id="gl">Carica modelli</button></div><textarea id="gx" style="min-height:90px" placeholder="Istruzioni extra (facoltative): nome dell’app, colori, funzioni da tenere o togliere"></textarea><div class="row" style="margin-top:10px"><button class="btn" id="gg">Genera progetto Flutter</button></div><p id="gs" class="sub"></p><div id="gout"></div>';
@@ -297,7 +432,7 @@ function gemInit(){var G=$("gem"),sv="";
    $("gout").innerHTML=(fs.length?'<p class="mono">'+fs.map(function(f){return esc(f.n)}).join("<br>")+"</p>":"")+'<textarea id="gt" readonly></textarea><div class="row" style="margin-top:10px"><button class="btn" id="gc">Copia tutto</button>'+(fs.length?'<button class="btn" id="gz">Scarica ZIP</button>':"")+"</div>";
    $("gt").value=t;
    $("gc").onclick=function(){var e=$("gt");try{navigator.clipboard.writeText(t).then(function(){st("Copiato.")},function(){e.select();document.execCommand("copy")})}catch(x){e.select();document.execCommand("copy")}};
-   if(fs.length)$("gz").onclick=function(){var a=document.createElement("a");a.href=URL.createObjectURL(zipMake(withBuild(fs)));a.download="progetto-gemini.zip";document.body.appendChild(a);a.click();a.remove()};
+   if(fs.length)$("gz").onclick=function(){var a=document.createElement("a");a.href=URL.createObjectURL(zipMake(withBuild(fs)));var pn=fs.filter(function(f){return f.n=="pubspec.yaml"})[0],mm=pn&&pn.t.match(/^name:\s*["']?([A-Za-z0-9_]+)/m),d0=new Date(),z2=function(n){return(n<10?"0":"")+n};a.download=(mm?mm[1]:"progetto")+"-"+d0.getFullYear()+z2(d0.getMonth()+1)+z2(d0.getDate())+"-"+z2(d0.getHours())+z2(d0.getMinutes())+".zip";document.body.appendChild(a);a.click();a.remove()};
   }).catch(function(e){st(/modalit/i.test(e.message)?"Questo modello non scrive testo (è per audio o immagini). Premi Carica modelli e scegline un altro.":"Errore: "+e.message)}).then(function(){$("gg").disabled=false})}}
 function isApk(r){return r.zip&&(r.fmt.indexOf("APK")==0||/AAB/.test(r.fmt))}
 function openBytes(u8,nm){
